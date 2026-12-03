@@ -35,9 +35,13 @@ if (!BOT_TOKEN || !CHANNEL_USERNAME) {
 // ==========================================
 let serviceAccount;
 try {
-  serviceAccount = require('./serviceAccountKey.json');
+  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+    serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+  } else {
+    serviceAccount = require('./serviceAccountKey.json');
+  }
 } catch (err) {
-  console.error('❌ ERROR: serviceAccountKey.json ফাইলটি পাওয়া যায়নি।');
+  console.error('❌ ERROR: Firebase Service Account লোড বা পার্স করা যায়নি:', err.message);
   process.exit(1);
 }
 
