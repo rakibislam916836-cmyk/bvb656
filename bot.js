@@ -21,7 +21,7 @@ const DEFAULT_THUMBNAIL =
   process.env.DEFAULT_THUMBNAIL || 'https://via.placeholder.com/1280x720?text=JavaGoat+Video';
 
 if (!BOT_TOKEN || !TARGET_CHANNEL) {
-  console.error('❌ ERROR: BOT_TOKEN এবং TARGET_CHANNEL অবশ্যই .env ফাইলে সেট করতে হবে।');
+  console.error('❌ ERROR: BOT_TOKEN এবং TARGET_CHANNEL অবশ্যই সেট করতে হবে।');
   process.exit(1);
 }
 
