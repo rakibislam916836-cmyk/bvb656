@@ -95,6 +95,7 @@ const state = {
   nextPostAt: null,
   queue: [],
   postedIds: new Set(),
+  skippedIds: new Set(),
   buttons: [
     { text: 'ভিডিও দেখুন', color: 'red', urlTemplate: '{postUrl}' },
     { text: 'ওয়েবসাইট ভিজিট করুন', color: 'blue', urlTemplate: '{domain}' }
@@ -142,7 +143,6 @@ function buildInlineKeyboard(video) {
   const domain = getDomainFromBaseUrl();
   const directVideoUrl = video.videoUrl || video.downloadLink || postUrl;
 
-  // ১ নম্বর বাটন উপরে, ২ নম্বর বাটন নিচে — প্রতিটি বাটন আলাদা row-তে থাকবে
   const inlineKeyboard = state.buttons.map((btn) => {
     const resolvedUrl = (btn.urlTemplate || '{postUrl}')
       .replace(/\{postUrl\}/g, postUrl)
@@ -182,8 +182,21 @@ function sortQueueByOrder() {
   }
 }
 
+async function markVideoAsCut(video) {
+  if (!video || !video.id) return;
+  state.skippedIds.add(video.id);
+  try {
+    await restSet(`channelAutoposterSkipped/${video.id}`, {
+      cutAt: Date.now(),
+      title: video.title || ''
+    });
+  } catch (err) {
+    console.warn('⚠️ Failed to persist skipped video:', err.message);
+  }
+}
+
 // ==========================================
-// 5. FIREBASE CONFIG & POSTED HISTORY (REST)
+// 5. FIREBASE CONFIG, POSTED & SKIPPED (REST)
 // ==========================================
 async function saveConfig() {
   await restSet('channelAutoposterConfig', {
@@ -224,6 +237,11 @@ async function initFromFirebase() {
     if (posted && typeof posted === 'object') {
       Object.keys(posted).forEach((id) => state.postedIds.add(id));
     }
+
+    const skipped = await restGet('channelAutoposterSkipped');
+    if (skipped && typeof skipped === 'object') {
+      Object.keys(skipped).forEach((id) => state.skippedIds.add(id));
+    }
   } catch (err) {
     console.warn('⚠️ Initial REST load warning:', err.message);
   }
@@ -245,6 +263,7 @@ async function syncVideosFromFirebase() {
     for (const [videoId, rawData] of Object.entries(videosObj)) {
       if (!videoId || !rawData || typeof rawData !== 'object') continue;
       if (state.postedIds.has(videoId)) continue;
+      if (state.skippedIds.has(videoId)) continue;
       if (state.queue.some((item) => item.id === videoId)) continue;
 
       state.queue.push(normalizeVideo(videoId, rawData));
@@ -301,7 +320,9 @@ async function postNextVideoFromQueue(force = false) {
   if (state.queue.length === 0) return { ok: false, reason: 'empty' };
 
   const video = pickNextVideo();
-  if (!video || state.postedIds.has(video.id)) return { ok: false, reason: 'duplicate' };
+  if (!video || state.postedIds.has(video.id) || state.skippedIds.has(video.id)) {
+    return { ok: false, reason: 'duplicate_or_cut' };
+  }
 
   const caption = buildCaption(video);
   const replyMarkup = buildInlineKeyboard(video);
@@ -389,7 +410,7 @@ function getDashboardText() {
     `⚡ *স্ট্যাটাস:* ${state.paused ? '⏸️ Paused' : '▶️ Running'}`,
     `⏱️ *ইন্টারভ্যাল:* প্রতি *${state.intervalMinutes} মিনিট* পরপর`,
     `⏳ *পরবর্তী পোস্ট:* ${nextStr}`,
-    `📋 *কিউতে ভিডিও:* *${state.queue.length}টি* | পোস্ট হয়েছে: *${state.postedIds.size}টি*`,
+    `📋 *কিউতে ভিডিও:* *${state.queue.length}টি* | পোস্ট: *${state.postedIds.size}টি* | কাটা: *${state.skippedIds.size}টি*`,
     `🔀 *পোস্ট অর্ডার:* \`${state.postOrder}\` | *ক্যাপশন:* \`${state.captionMode}\``,
     `🖼️ *থাম্বনেইল:* ${state.useDefaultThumbOnly ? 'Default Only' : 'Video Thumbnail'}`,
     `🔗 *Base URL:* \`${state.websiteBaseUrl}\``,
@@ -520,29 +541,38 @@ function getSettingsMenuKeyboard() {
 
 function getQueueMenuText() {
   if (state.queue.length === 0) {
-    return `📋 *ভিডিও কিউ*\n\nবর্তমানে কিউতে কোনো নতুন ভিডিও নেই। Firebase-এর \`videos/\` নোডে নতুন ভিডিও এলে অটোমেটিক এখানে যুক্ত হবে।`;
+    return `📋 *ভিডিও কিউ*\n\nবর্তমানে কিউতে কোনো ভিডিও নেই।\nএখন থেকে \`videos/\` নোডে নতুন ভিডিও এলে অটোমেটিক কিউতে যোগ হবে।`;
   }
   const preview = state.queue
-    .slice(0, 12)
-    .map((v, i) => `${i + 1}. ${escapeMarkdown(v.title)} (\`${v.id}\`)`)
+    .slice(0, 10)
+    .map((v, i) => `${i + 1}. *${escapeMarkdown(v.title.slice(0, 45))}* (\`${v.id}\`)`)
     .join('\n');
-  const more = state.queue.length > 12 ? `\n...আরও ${state.queue.length - 12}টি ভিডিও আছে।` : '';
-  return `📋 *কিউতে অপেক্ষমাণ ভিডিও (${state.queue.length}টি):*\n\n${preview}${more}`;
+  const more = state.queue.length > 10 ? `\n...আরও ${state.queue.length - 10}টি ভিডিও আছে।` : '';
+  return `📋 *কিউতে অপেক্ষমাণ ভিডিও (${state.queue.length}টি):*\n\n${preview}${more}\n\n✂️ নিচের বাটন চেপে যেকোনো ভিডিও কাটতে পারবেন।`;
 }
 
 function getQueueMenuKeyboard() {
-  return {
-    inline_keyboard: [
-      [
-        { text: '▶️ Post Next Now', callback_data: 'act:postnow' },
-        { text: '⏭️ Skip First Video', callback_data: 'que:skip_first' }
-      ],
-      [
-        { text: '🧹 Clear Queue', callback_data: 'que:clear' },
-        { text: '🔙 Back', callback_data: 'menu:main' }
-      ]
-    ]
-  };
+  const rows = [];
+
+  // প্রথম ৮টি ভিডিওর জন্য সরাসরি কাটুন বাটন
+  state.queue.slice(0, 8).forEach((v, idx) => {
+    const shortTitle = (v.title || v.id).slice(0, 24);
+    rows.push([
+      { text: `${idx + 1}. ${shortTitle}`, callback_data: `que:info:${idx}` },
+      { text: '✂️ কাটুন', callback_data: `que:cut:${idx}` }
+    ]);
+  });
+
+  rows.push([
+    { text: '▶️ Post Next Now', callback_data: 'act:postnow' },
+    { text: '✂️ প্রথমটি কাটুন', callback_data: 'que:skip_first' }
+  ]);
+  rows.push([
+    { text: '🧹 সব কাটুন', callback_data: 'que:clear' },
+    { text: '🔙 Back', callback_data: 'menu:main' }
+  ]);
+
+  return { inline_keyboard: rows };
 }
 
 async function sendOrEditPanel(chatId, messageId, text, replyMarkup) {
@@ -760,18 +790,46 @@ bot.on('callback_query', async (query) => {
       return sendOrEditPanel(chatId, messageId, getQueueMenuText(), getQueueMenuKeyboard());
     }
 
+    if (data.startsWith('que:info:')) {
+      const idx = Number(data.split(':')[2]);
+      const v = state.queue[idx];
+      if (v) {
+        return bot.answerCallbackQuery(query.id, {
+          text: `${v.title} (ID: ${v.id})`,
+          show_alert: true
+        });
+      }
+    }
+
+    if (data.startsWith('que:cut:')) {
+      const idx = Number(data.split(':')[2]);
+      const target = state.queue[idx];
+      if (!target) {
+        return bot.answerCallbackQuery(query.id, { text: 'ভিডিওটি কিউতে নেই' });
+      }
+      state.queue.splice(idx, 1);
+      await markVideoAsCut(target);
+      await bot.answerCallbackQuery(query.id, { text: '✂️ ভিডিও কাটা হয়েছে' });
+      return sendOrEditPanel(chatId, messageId, getQueueMenuText(), getQueueMenuKeyboard());
+    }
+
     if (data === 'que:skip_first') {
       if (state.queue.length === 0) {
         return bot.answerCallbackQuery(query.id, { text: 'কিউ খালি আছে' });
       }
       const removed = state.queue.shift();
-      await bot.answerCallbackQuery(query.id, { text: `Skipped: ${removed.title.slice(0, 30)}` });
+      await markVideoAsCut(removed);
+      await bot.answerCallbackQuery(query.id, { text: `✂️ কাটা হলো: ${removed.title.slice(0, 28)}` });
       return sendOrEditPanel(chatId, messageId, getQueueMenuText(), getQueueMenuKeyboard());
     }
 
     if (data === 'que:clear') {
+      const itemsToCut = [...state.queue];
       state.queue = [];
-      await bot.answerCallbackQuery(query.id, { text: '🧹 কিউ ক্লিয়ার করা হয়েছে' });
+      for (const item of itemsToCut) {
+        await markVideoAsCut(item);
+      }
+      await bot.answerCallbackQuery(query.id, { text: '🧹 কিউয়ের সব ভিডিও কাটা হয়েছে' });
       return sendOrEditPanel(chatId, messageId, getQueueMenuText(), getQueueMenuKeyboard());
     }
 
